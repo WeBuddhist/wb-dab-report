@@ -13,7 +13,6 @@ RED, GREEN, NEUTRAL = 0xED4245, 0x57F287, 0x5865F2
 WEEKLY_COLOR, MONTHLY_COLOR = 0xF0A73A, 0x3FB8AF
 
 UP, DOWN, ABOUT = "▲", "▼", "≈"
-FLAT_PCT = 3       # changes smaller than this many percent are shown as "≈"
 MAX_TITLE = 60     # characters, for text and plan titles
 NO_PINGS = {"parse": []}  # titles come from content; never let one ping @everyone
 LINK = re.compile(r"://|www\.|discord\.gg|discord(?:app)?\.com/invite", re.IGNORECASE)
@@ -53,25 +52,6 @@ def minutes(secs: float) -> str:
     return f"{h} h {m} min" if m else f"{h} h"
 
 
-def time_change(cur: float, prev: float | None, against: str) -> str:
-    """'▲ 30 sec more than Sat (3½ min)'. Worked out from the rounded figures, so it matches what's shown."""
-    if not prev:
-        return f"no {against} to compare"
-    a, b = _round_secs(cur), _round_secs(prev)
-    if a == b:
-        return f"{ABOUT} same as {against} ({minutes(prev)})"
-    return f"{UP if a > b else DOWN} {minutes(abs(a - b))} {'more' if a > b else 'less'} than {against} ({minutes(prev)})"
-
-
-def time_spread(spread: dict) -> str:
-    """'30% closed it within a minute · 20% stayed half an hour or more', or '' with no data."""
-    people = spread["timed_people"]
-    if not people:
-        return ""
-    return (f"{pct(spread['quick_people'], people)} closed it within a minute · "
-            f"{pct(spread['long_people'], people)} stayed half an hour or more")
-
-
 def pct(part: float, whole: float) -> str:
     return f"{part / whole * 100:.0f}%" if whole else "–"
 
@@ -89,16 +69,6 @@ def range_label(start: dt.date, end: dt.date) -> str:  # "28 Sep – 4 Oct"
 def ordinal(k: int) -> str:
     suffix = "th" if 10 <= k % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(k % 10, "th")
     return f"{k}{suffix}"
-
-
-def change(cur: float, prev: float | None, against: str, fmt=n) -> str:
-    """'▼ 8% vs Wed (611)', or '≈ 7-day avg (9m 27s)' when the move is small."""
-    if not prev:
-        return f"no {against} to compare"
-    p = (cur - prev) / prev * 100
-    if abs(p) < FLAT_PCT:
-        return f"{ABOUT} {against} ({fmt(prev)})"
-    return f"{UP if p > 0 else DOWN} {abs(p):.0f}% vs {against} ({fmt(prev)})"
 
 
 def sign(x: float) -> int:
@@ -265,6 +235,15 @@ def daily_payload(s: dict, dashboard_url: str = config.DASHBOARD_URL, extras: di
 
 # ---------- weekly / monthly ----------
 
+TOP_TEXTS = 3  # how many of the most-read texts the message lists
+
+# "How often they came": (last day count in the group, label), in order. None means "and up".
+DAY_GROUPS = {
+    "weekly": ((1, "on one day only"), (3, "on 2–3 days"), (None, "on 4 days or more")),
+    "monthly": ((1, "on one day only"), (4, "on 2–4 days"), (14, "on 5–14 days"), (None, "on 15 days or more")),
+}
+
+
 def live_days(p: dict, tracking_start: dt.date) -> int:
     return sum(1 for x in p["daily_dates"] if d(x) >= tracking_start)
 
@@ -286,43 +265,46 @@ def _lang_line(langs: dict) -> str:
     return " · ".join(parts)
 
 
+def how_often(days_active: dict, kind: str) -> str:
+    """'**66%** came on one day only · **20%** on 2–3 days · **14%** on 4 days or more', or '' with no data.
+
+    days_active: {number of days: people who opened the app on that many days of the period}.
+    """
+    total = sum(days_active.values())
+    if not total:
+        return ""
+    parts, first = [], 1
+    for last, label in DAY_GROUPS[kind]:
+        people = sum(v for k, v in days_active.items() if int(k) >= first and (last is None or int(k) <= last))
+        parts.append(f"**{pct(people, total)}** {'' if parts else 'came '}{label}")
+        first = (last or 0) + 1
+    return " · ".join(parts)
+
+
 def period_payload(kind: str, cur: dict, prev: dict, tracking_start: dt.date = config.TRACKING_START,
                    dashboard_url: str = config.DASHBOARD_URL, charts: list[tuple[str, str]] = (),
                    extras: dict | None = None, footer_note: str = "") -> dict:
     """kind: 'weekly' or 'monthly'. charts: [(filename, alt text)], one per section, in order.
 
     extras: what extras.collect() returned. footer_note: a line added to the report's footer.
+
+    Kept short on purpose: the headline numbers, then three sections of a few lines each. Every line is
+    this period's own number, with no "vs last week" on it; the charts show the period before. A number
+    from the headline isn't repeated in a section, and the sections use the headline's words.
     """
     weekly = kind == "weekly"
     start, end = d(cur["start"]), d(cur["end"])
     preview = cur.get("preview", False)
-
-    # A previous period that started before tracking did is only partly covered: show its totals
-    # side by side and compare per-day figures only.
     prev_partial = d(prev["start"]) < tracking_start
-    prev_days = live_days(prev, tracking_start)
     if weekly:
         prev_name = "launch week" if prev_partial else "last week"
     else:
         prev_name = f"{d(prev['start']):%B}"
-    newcomers = f"{prev_name}'s"
-
-    def vs_total(a, b):
-        if prev_partial:
-            return f"{prev_name}: {n(b)} ({prev_days} days live)" if prev_days else f"{prev_name}: no data yet"
-        return change(a, b, prev_name)
-
-    def vs(a, b, fmt=n):
-        if prev_partial and not prev_days:
-            return f"no data for {prev_name}"
-        return change(a, b, prev_name, fmt)
-
-    avg_cur, avg_prev = avg_per_day(cur, tracking_start), avg_per_day(prev, tracking_start)
-    a, pa = cur["activities"], prev["activities"]
-    f, pf = cur["funnel"], prev["funnel"]
-    plat, pplat = cur["platform"], prev["platform"]
+    when = ("this week" if weekly else f"in {start:%B}") + (" so far" if preview else "")
+    a, f, plat = cur["activities"], cur["funnel"], cur["platform"]
     cb = cur.get("came_back")
 
+    # --- headline numbers ---
     if weekly:
         header = f"**📅 Weekly report · {day_label(start)} – {day_label(end)}{' (so far)' if preview else ''}**"
     elif preview:
@@ -351,86 +333,55 @@ def period_payload(kind: str, cur: dict, prev: dict, tracking_start: dt.date = c
     content = "\n".join(summary)
 
     # --- People ---
-    people_lines = [
-        f"**{n(cur['people'])}** people used the app · {vs_total(cur['people'], prev['people'])}",
-        f"**{n(avg_cur)}** a day on average · {vs(avg_cur, avg_prev)}",
-        f"**{n(cur['new'])}** new · **{n(cur['people'] - cur['new'])}** had used it before",
-    ]
+    people_lines = [f"**{n(avg_per_day(cur, tracking_start))}** active users on an average day"]
     if cb:
-        people_lines.append(f"**{pct(cb['back'], cb['cohort'])}** of {newcomers} newcomers came back "
+        people_lines.append(f"**{pct(cb['back'], cb['cohort'])}** of {prev_name}'s new users came back {when} "
                             f"({n(cb['back'])} of {n(cb['cohort'])})")
-    time_vs = (f"no data for {prev_name}" if prev_partial and not prev_days
-               else time_change(cur["typical_secs"], prev["typical_secs"], prev_name))
-    people_lines.append(f"Half of people had the app on screen for **{minutes(cur['typical_secs'])}** or more a day · "
-                        f"{time_vs}")
-    spread = time_spread(cur["time_spread"])
-    if spread:
-        people_lines.append(f"Each day, {spread}")
+    often = how_often(cur.get("days_active") or {}, kind)
+    if often:
+        people_lines.append(often)
+    spread = cur["time_spread"]
+    if spread["timed_people"]:
+        people_lines.append(f"Each day, **{pct(spread['quick_people'], spread['timed_people'])}** closed it within a "
+                            f"minute · **{pct(spread['long_people'], spread['timed_people'])}** stayed half an hour "
+                            "or more")
+    tot = sum(plat.values())
+    if tot:
+        people_lines.append(f"Android **{pct(plat['Android'], tot)}** · iPhone & iPad "
+                            f"**{pct(plat['iPhone & iPad'], tot)}**")
 
     # --- What people did ---
     did_lines = [
-        f"**{n(a['read'])}** read a text · {vs_total(a['read'], pa['read'])}",
-        f"**{n(a['live'])}** joined a live session · {vs_total(a['live'], pa['live'])}",
-        f"**{n(a['plan_open'])}** opened a plan · {n(a['plan_day'])} finished at least one plan day",
-        f"**{n(a['mala'])}** used the mala counter · {n(a['mala_rounds'])} rounds completed",
+        f"**{n(a['read'])}** read a text",
+        f"**{n(a['plan_open'])}** opened a plan · {n(a['plan_day'])} finished a plan day",
+        f"**{n(a['mala'])}** used the mala counter · {n(a['mala_rounds'])} rounds",
         f"**{n(a['timer'])}** finished a meditation timer",
+        f"**{n(a['live'])}** joined a live session",
     ]
+    if sum(cur["languages"].values()):
+        did_lines.append(f"Reading language: {_lang_line(cur['languages'])}")
     if cur.get("top_texts"):
         did_lines += ["", "**Most-read texts** (people)"]
         did_lines += [f"{k}. {title(t)} · {lang_name(lang)} · {n(c)}"
-                      for k, (t, lang, c) in enumerate(cur["top_texts"], 1)]
+                      for k, (t, lang, c) in enumerate(cur["top_texts"][:TOP_TEXTS], 1)]
     if cur.get("top_plans"):
-        did_lines += ["", "**Most-opened plans** (opened · finished a day)"]
-        did_lines += [f"{k}. {title(t)} · {n(o)} · {n(c)}" for k, (t, o, c) in enumerate(cur["top_plans"], 1)]
+        did_lines += ["", "**Most-opened plans**"]
+        did_lines += [f"{k}. {title(t)} · {n(o)} opened · {n(c)} finished a day"
+                      for k, (t, o, c) in enumerate(cur["top_plans"], 1)]
 
-    # --- Phones, language and sign-up ---
-    tot, ptot = sum(plat.values()), sum(pplat.values())
-    sign_lines = [
-        f"**Phones:** Android {pct(plat['Android'], tot)} · iPhone & iPad {pct(plat['iPhone & iPad'], tot)}"
-        + (f" ({prev_name}: {pct(pplat['Android'], ptot)} · {pct(pplat['iPhone & iPad'], ptot)})" if ptot else ""),
-        f"**Main reading language:** {_lang_line(cur['languages'])}",
-    ]
-    if sum(prev["languages"].values()):
-        sign_lines.append(f"{prev_name[0].upper() + prev_name[1:]}: {_lang_line(prev['languages'])}")
-    sign_lines += ["", "**New people, from opening the app to first practice** (within one day of installing)"]
-    if f["installed"]:
-        i, new, pnew = f["installed"], f["new_people"], pf["new_people"]
-        sign_lines.append(f"{n(i)} installs · {n(i - f['saw_screen'])} never opened the app · "
-                          f"{n(f['returning'])} returning users (not counted below)")
-    if f["new_people"]:
-        got_in, pgot_in = f["signed_up"] + f["guests"], pf["signed_up"] + pf["guests"]
-
-        def step(label: str, a: int, b: int, pa: int, pb: int) -> str:
-            before = f" ({prev_name} {pct(pa, pb)})" if pb else ""
-            return f"→ {pct(a, b)} {label}{before}"
-
-        sign_lines += [
-            f"**{n(new)} new people** opened the app",
-            step("signed up or continued as a guest", got_in, new, pgot_in, pnew),
-            f"  {n(f['signed_up'])} signed up · {n(f['guests'])} guests",
+    # --- New users: their first day ---
+    # f["new_people"] is the same count as the headline's "new users". Guests never see the welcome setup
+    # and nearly everyone who signs up finishes it, so that step is left to the chart.
+    new_users = f["new_people"]
+    if new_users:
+        got_in = f["signed_up"] + f["guests"]
+        new_lines = [
+            f"**{n(got_in)}** of the {n(new_users)} new users signed up or continued as a guest "
+            f"({pct(got_in, new_users)}) · {n(new_users - got_in)} left",
+            f"**{n(f['practised'])}** read or practiced on day one ({pct(f['practised'], new_users)})",
         ]
-        if f["signed_up"]:
-            sign_lines.append(step("of those who signed up finished the welcome setup",
-                                   f["finished_setup"], f["signed_up"], pf["finished_setup"], pf["signed_up"]))
-        sign_lines.append(step("read or practiced on day one", f["practised"], new, pf["practised"], pnew))
-        # Guests never see the welcome setup, so only people who signed up can drop out there.
-        drops = {
-            "left without signing up or continuing as a guest": new - got_in,
-            "signed up but didn't finish the welcome setup": f["signed_up"] - f["finished_setup"],
-            "got in but didn't read or practice on day one": got_in - f["practised"],
-        }
-        reason, lost = max(drops.items(), key=lambda kv: kv[1])
-        sign_lines.append(f"Biggest drop: **{n(lost)} of {n(new)} new people {reason}.**")
-        if f["returning"]:
-            sign_lines.append(f"Returning users: {n(f['returning'])}, of whom {n(f['returning_practised'])} "
-                              "read or practiced on day one")
-        if d(prev["start"]) < tracking_start + dt.timedelta(days=14):
-            sign_lines.append("_The first two weeks after the launch count existing users updating the app as "
-                              "new installs, so that period looks better than it was._")
-    elif f["installed"]:
-        sign_lines.append("None of them opened the app.")
     else:
-        sign_lines.append("No new installs in this period.")
+        new_lines = [f"No new users {when}."]
 
     span = "Mon–Sun weeks" if weekly else "Calendar months"
     footer = (f"Mobile app · {span}; a day runs 5:30 AM–5:30 AM IST · Counts are people, not visits · "
@@ -439,7 +390,7 @@ def period_payload(kind: str, cur: dict, prev: dict, tracking_start: dt.date = c
 
     color = WEEKLY_COLOR if weekly else MONTHLY_COLOR
     sections = [("👥 People", people_lines), ("📖 What people did", did_lines),
-                ("📱 Phones, language and sign-up", sign_lines)]
+                ("🌱 New users: their first day", new_lines)]
     embeds = []
     for k, (heading, body) in enumerate(sections):
         embed = {"title": heading, "color": color, "description": "\n".join(body)}
@@ -449,7 +400,7 @@ def period_payload(kind: str, cur: dict, prev: dict, tracking_start: dt.date = c
             embed["image"] = {"url": f"attachment://{charts[k][0]}"}
         embeds.append(embed)
     embeds[-1]["footer"] = {"text": footer}
-    more = extras_embed(extras, kind, prev_name)
+    more = extras_embed(extras, kind)
     if more:
         embeds.append(more)
 
@@ -480,15 +431,18 @@ def _crash_free(block: dict) -> float | None:
     return 100 * (1 - block["crashed"] / block["active"]) if block["active"] else None
 
 
-def crash_lines(c: dict, when: str, against: str) -> list[str]:
+def crash_lines(c: dict, when: str, against: str | None) -> list[str]:
+    """against: the day to compare with in the daily report; None (weekly, monthly) leaves the comparison out."""
     cur = c["cur"]
     platforms = [f"{name} {pct1(100 * (1 - k / a))}" for name, (a, k) in cur["by_platform"].items() if a]
     detail = f"{n(cur['crashed'])} of {n(cur['active'])} people had the app crash"
     if len(platforms) > 1:
         detail += " · " + " · ".join(platforms)
     when = f" {when}" if when else ""
-    return [f"🛟 **{pct1(_crash_free(cur))} crash-free**{when} · {points(_crash_free(cur), _crash_free(c['prev']), against)}",
-            detail]
+    head = f"🛟 **{pct1(_crash_free(cur))} crash-free**{when}"
+    if against:
+        head += f" · {points(_crash_free(cur), _crash_free(c['prev']), against)}"
+    return [head, detail]
 
 
 def notification_lines(x: dict, when: str, against: str | None) -> list[str]:
@@ -502,7 +456,7 @@ def notification_lines(x: dict, when: str, against: str | None) -> list[str]:
                   f"measured on {n(sent)} messages"]
 
 
-def extras_embed(x: dict | None, kind: str, prev_name: str = "") -> dict | None:
+def extras_embed(x: dict | None, kind: str) -> dict | None:
     """One embed with whatever the optional sources returned, or None when none are set up."""
     if not x:
         return None
@@ -514,7 +468,7 @@ def extras_embed(x: dict | None, kind: str, prev_name: str = "") -> dict | None:
         if daily:
             when, against = f"on {day_label(start)}", f"{start - dt.timedelta(days=1):%a}"
         else:
-            when, against = (f"({range_label(start, end)})" if c.get("partial") else ""), prev_name
+            when, against = (f"({range_label(start, end)})" if c.get("partial") else ""), None
         blocks.append(crash_lines(c, when, against))
         sources.append("crashes")
         footer.append("Crashes: Firebase Crashlytics, a day behind")

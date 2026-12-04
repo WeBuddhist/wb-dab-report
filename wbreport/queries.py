@@ -44,6 +44,53 @@ def _period(cur_start: dt.date, column: str = "timestamp") -> str:
     return f"if({column} >= {_ts(cur_start)}, 'cur', 'prev')"
 
 
+def _new_people(start: dt.date, end: dt.date, extra_columns: str = "", extra_events: tuple[str, ...] = (),
+                upto: dt.date | None = None) -> str:
+    """One row per person whose first install ever falls between `start` and `end`.
+
+    Installs are looked up from the start of the project, so someone who installed earlier and installs
+    again (a new phone, a reinstall) isn't counted a second time, and a day, a week and a month all give
+    the same answer for the same days. Screens and the other events are read from the day before `start`.
+    """
+    events = ("$screen",) + extra_events
+    return f"""
+    SELECT person_id,
+           minIf(timestamp, event = 'Application Installed') AS installed_at,
+           groupArrayIf(toUnixTimestamp(timestamp), event = '$screen') AS screen_times{extra_columns}
+    FROM events
+    WHERE timestamp < {_ts(upto or end + DAY)}
+      AND ((event = 'Application Installed' AND timestamp >= {_ts(config.HISTORY_START)})
+           OR (event IN {_in(events)} AND timestamp >= {_ts(start - DAY)}))
+    GROUP BY person_id
+    HAVING installed_at >= {_ts(start)} AND installed_at < {_ts(end)}"""
+
+
+def _on_day_one(times: str) -> str:
+    """True when one of the times in the array `times` falls within a day of the person's install.
+
+    The hour before the install event counts too, because on iPhones the install event often arrives a few
+    seconds after the first screen.
+    """
+    return (f"arrayExists(t -> t >= toUnixTimestamp(installed_at) - 3600 "
+            f"AND t < toUnixTimestamp(installed_at) + 86400, {times})")
+
+
+# A screen within a day of the install means the app was really opened, not just started in the background.
+_OPENED = _on_day_one("screen_times")
+
+# Someone who logs in on day one and never sees the welcome setup had an account already (an older
+# version of the app, another phone), so they're a returning user, not a new one. Sign up and sign in are
+# the same button; only new accounts get the setup.
+_ACCOUNT_EVENTS = ("auth_login_succeeded", SETUP_STARTED)
+_ACCOUNT_TIMES = f""",
+           groupArrayIf(toUnixTimestamp(timestamp), event = 'auth_login_succeeded') AS login_times,
+           groupArrayIf(toUnixTimestamp(timestamp), event = '{SETUP_STARTED}') AS setup_start_times"""
+_HAD_ACCOUNT = f"({_on_day_one('login_times')} AND NOT {_on_day_one('setup_start_times')})"
+
+# A new user: a first install ever, opened, by someone without an account from before.
+_IS_NEW = f"{_OPENED} AND NOT {_HAD_ACCOUNT}"
+
+
 # ---------- per-day series ----------
 
 def q_daily_activity(start: dt.date, end: dt.date) -> str:
@@ -70,29 +117,19 @@ LIMIT 500
 
 
 def q_daily_new(start: dt.date, end: dt.date) -> str:
-    """New users per day: people who installed the app that day and opened it (a screen appeared).
+    """New users per day: people who installed the app for the first time that day and opened it,
+    leaving out those who signed in to an account they already had (see _HAD_ACCOUNT).
 
     Counted from the install, not from a person's first screen: the app resets the PostHog ID on logout, an
     expired login or cleared data, and the fresh ID's first screen would otherwise look like a new user even
-    though nothing was installed. A screen up to an hour before the install event counts, because on iPhones
-    the install event often arrives a few seconds after the first screen.
+    though nothing was installed.
     """
     return f"""
 SELECT toString(toDate(installed_at)) AS day,
        toInt(count()) AS new_people
-FROM (
-  SELECT person_id,
-         minIf(timestamp, event = 'Application Installed') AS installed_at,
-         groupArrayIf(toUnixTimestamp(timestamp), event = '$screen') AS screen_times
-  FROM events
-  WHERE event IN ('Application Installed', '$screen')
-    AND timestamp >= {_ts(start - DAY)}
-    AND timestamp < {_ts(end + DAY)}
-  GROUP BY person_id
-  HAVING installed_at >= {_ts(start)} AND installed_at < {_ts(end)}
+FROM ({_new_people(start, end, _ACCOUNT_TIMES, _ACCOUNT_EVENTS)}
 )
-WHERE arrayExists(t -> t >= toUnixTimestamp(installed_at) - 3600
-                       AND t < toUnixTimestamp(installed_at) + 86400, screen_times)
+WHERE {_IS_NEW}
 GROUP BY day
 ORDER BY day
 LIMIT 500
@@ -255,41 +292,62 @@ LIMIT 500
 
 
 def q_came_back(prev: Period, cur: Period) -> str:
-    """Of the people who were new in the previous period, how many opened the app in this one."""
+    """Of the previous period's new users (same count as its "new users"), how many opened the app in this one."""
+    active_now = f""",
+           countIf(event = '$screen' AND timestamp >= {_ts(cur.start)}) > 0 AS active_now"""
     return f"""
 SELECT toInt(count()) AS cohort,
-       toInt(countIf(active_now > 0)) AS back
+       toInt(countIf(active_now)) AS back
+FROM ({_new_people(prev.start, cur.start, active_now + _ACCOUNT_TIMES, _ACCOUNT_EVENTS, upto=cur.end)}
+)
+WHERE {_IS_NEW}
+"""
+
+
+def q_days_active(prev: Period, cur: Period) -> str:
+    """How many people opened the app on 1 day, 2 days, 3 days... of each period."""
+    return f"""
+SELECT period, toInt(active_days) AS active_days, toInt(count()) AS people
 FROM (
-  SELECT person_id,
-         min(timestamp) AS first_seen,
-         countIf(timestamp >= {_ts(cur.start)}) AS active_now
+  SELECT {_period(cur.start)} AS period,
+         person_id,
+         count(DISTINCT toDate(timestamp)) AS active_days
   FROM events
   WHERE event = '$screen'
-    AND timestamp >= {_ts(config.HISTORY_START)}
+    AND timestamp >= {_ts(prev.start)}
     AND timestamp < {_ts(cur.end)}
-  GROUP BY person_id
-  HAVING first_seen >= {_ts(prev.start)} AND first_seen < {_ts(cur.start)}
+  GROUP BY period, person_id
 )
+GROUP BY period, active_days
+ORDER BY period, active_days
+LIMIT 500
 """
 
 
 def q_funnel(prev: Period, cur: Period) -> str:
-    """New people who installed in each period, and what each did within 24 hours of installing.
+    """New users (first install ever) in each period, and what each did within 24 hours of installing.
 
     - Installs that never showed a screen (the app started in the background) are left out.
-    - Returning users (an existing account, so no welcome setup) are counted on their own, not as new people.
+    - People who signed in to an account they already had (so no welcome setup) are returning users:
+      counted on their own as `returning`, and left out of `new_people` and every step.
     - Sign up and sign in are the same button; a sign-up is a login followed by the welcome setup,
       which the app only shows to new accounts. Guests never see the setup.
-    - Each step is checked on its own, not in a fixed order. On iPhones the install event often arrives a
-      few seconds after the first screen, so steps are timed from whichever comes first, and a screen up to
-      an hour before the install event counts.
+    - Each step is checked on its own, not in a fixed order, and only counts within a day of the install
+      (see _on_day_one), so a week that ended long ago gets no more time than the one that just ended.
     """
-    events = ("Application Installed", "$screen") + SIGNED_IN + (SETUP_STARTED, SETUP_DONE) + FIRST_PRACTICE
-
-    def within_a_day(condition: str) -> str:
-        return (f"windowFunnel(86400)(toUnixTimestamp(timestamp), "
-                f"event IN ('Application Installed', '$screen'), {condition}) >= 2")
-
+    steps = {
+        "login": "event = 'auth_login_succeeded'",
+        "guest": "event = 'auth_guest_started'",
+        "setup_start": f"event = '{SETUP_STARTED}'",
+        "setup": f"event = '{SETUP_DONE}'",
+        "practise": f"event IN {_in(FIRST_PRACTICE)}",
+    }
+    collect = "".join(f""",
+           groupArrayIf(toUnixTimestamp(timestamp), {condition}) AS {name}_times"""
+                      for name, condition in steps.items())
+    checks = "".join(f""",
+         {_on_day_one(name + '_times')} AS did_{name}""" for name in steps)
+    events = SIGNED_IN + (SETUP_STARTED, SETUP_DONE) + FIRST_PRACTICE
     return f"""
 SELECT period,
        toInt(count()) AS installed,
@@ -303,26 +361,10 @@ SELECT period,
        toInt(countIf(is_returning AND did_practise)) AS returning_practised
 FROM (
   SELECT {_period(cur.start, 'installed_at')} AS period,
-         arrayExists(t -> t >= toUnixTimestamp(installed_at) - 3600
-                          AND t < toUnixTimestamp(installed_at) + 86400, screen_times) AS is_opened,
+         {_OPENED} AS is_opened{checks},
          is_opened AND did_login AND NOT did_setup_start AS is_returning,
-         is_opened AND NOT is_returning AS is_new,
-         did_login, did_guest, did_setup_start, did_setup, did_practise
-  FROM (
-    SELECT person_id,
-           minIf(timestamp, event = 'Application Installed') AS installed_at,
-           groupArrayIf(toUnixTimestamp(timestamp), event = '$screen') AS screen_times,
-           {within_a_day("event = 'auth_login_succeeded'")} AS did_login,
-           {within_a_day("event = 'auth_guest_started'")} AS did_guest,
-           {within_a_day(f"event = '{SETUP_STARTED}'")} AS did_setup_start,
-           {within_a_day(f"event = '{SETUP_DONE}'")} AS did_setup,
-           {within_a_day(f"event IN {_in(FIRST_PRACTICE)}")} AS did_practise
-    FROM events
-    WHERE timestamp >= {_ts(prev.start)}
-      AND timestamp < {_ts(cur.end + DAY)}
-      AND event IN {_in(events)}
-    GROUP BY person_id
-    HAVING installed_at >= {_ts(prev.start)} AND installed_at < {_ts(cur.end)}
+         is_opened AND NOT is_returning AS is_new
+  FROM ({_new_people(prev.start, cur.end, collect, events)}
   )
 )
 GROUP BY period
@@ -408,6 +450,7 @@ def period_data(run: Run, prev: Period, cur: Period) -> dict:
     times = {r["period"]: r for r in run(q_period_time(prev, cur))}
     splits = run(q_splits(prev, cur))
     came_back = run(q_came_back(prev, cur))
+    days_active = run(q_days_active(prev, cur))
     funnel = {r["period"]: r for r in run(q_funnel(prev, cur))}
     top = run(q_top_content(cur))
 
@@ -438,6 +481,8 @@ def period_data(run: Run, prev: Period, cur: Period) -> dict:
             "platform": platform,
             "languages": languages,
             "funnel": {k: _num(fun.get(k)) for k in FUNNEL_KEYS},
+            # {days: people}: how many people opened the app on that many days of the period
+            "days_active": {_num(r["active_days"]): _num(r["people"]) for r in days_active if r["period"] == name},
             "came_back": None,
         }
 

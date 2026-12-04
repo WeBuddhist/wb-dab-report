@@ -13,7 +13,6 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.dates as mdates  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
-from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 from matplotlib.ticker import FuncFormatter, MaxNLocator  # noqa: E402
 
@@ -34,10 +33,12 @@ plt.rcParams.update({
 
 W, H, DPI = 6.4, 4.0, 200  # 1280 x 800 px: text stays legible when Discord shows it ~400-500 px wide
 
-ACTIVITY_LABELS = [("read", "Read a text"), ("plan_open", "Opened a plan"), ("live", "Joined live session"),
-                   ("mala", "Used mala counter"), ("plan_day", "Finished plan day"), ("timer", "Finished timer")]
-FUNNEL_STEPS = ["New people\nwho opened the app", "Signed up\nor continued as guest",
+# Same order as the "What people did" section of the message.
+ACTIVITY_LABELS = [("read", "Read a text"), ("plan_open", "Opened a plan"), ("plan_day", "Finished a plan day"),
+                   ("mala", "Used mala counter"), ("timer", "Finished a timer"), ("live", "Joined live session")]
+FUNNEL_STEPS = ["New users", "Signed up\nor continued as guest",
                 "Signed up and\nfinished setup", "Read or practiced\non day one"]
+FUNNEL_AXIS = 130  # bars use 0-100; the previous period's shares sit in a column to the right of them
 GUEST = "#F5D39A"  # lighter shade of NEW, for guests inside the "got in" bar
 
 
@@ -69,19 +70,20 @@ def _legend(ax, order: list[str], anchor_x: float, ncol: int, **kw):
 
 
 def daily_people_week(path, dates, people, new, prev_people, prev_label, subtitle):
-    """This week as stacked bars (used it before + new), the week before as a dashed line by weekday."""
+    """This week as stacked bars (returning + new users), the week before as a dashed line by weekday."""
     fig, ax = plt.subplots(figsize=(W, H), dpi=DPI)
-    fig.subplots_adjust(left=0.13, right=0.98, top=0.72, bottom=0.19)
+    fig.subplots_adjust(left=0.13, right=0.98, top=0.72, bottom=0.14)
     x = list(range(len(dates)))
     before = [p - k for p, k in zip(people, new)]
-    ax.bar(x, before, width=0.64, color=RETURNING, label="Used it before")
-    ax.bar(x, new, width=0.64, bottom=before, color=NEW, label="New")
+    ax.bar(x, before, width=0.64, color=RETURNING, label="Returning users")
+    ax.bar(x, new, width=0.64, bottom=before, color=NEW, label="New users")
     ax.plot(list(range(len(prev_people))), prev_people, color=PREV, lw=2, ls=(0, (4, 3)), marker="o", ms=6,
             label=prev_label)
     top = max(max(people, default=0), max(prev_people, default=0), 1)
     for xi, p in zip(x, people):
-        ax.text(xi, p + top * 0.02, _thousands(p), ha="center", va="bottom", fontsize=11, fontweight="bold",
-                color=FG)
+        # The label sits on a patch of the background colour, so the dashed line never runs through the digits.
+        ax.text(xi, p + top * 0.025, _thousands(p), ha="center", va="bottom", fontsize=11, fontweight="bold",
+                color=FG, zorder=4, bbox={"facecolor": BG, "edgecolor": "none", "pad": 1.2})
     ax.set_xticks(x, [f"{day:%a}\n{day.day} {day:%b}" for day in map(d, dates)])
     ax.set_xlim(-0.6, 6.6)
     ax.set_ylim(0, top * 1.15)
@@ -89,9 +91,8 @@ def daily_people_week(path, dates, people, new, prev_people, prev_label, subtitl
     ax.yaxis.set_major_formatter(FuncFormatter(_thousands))
     ax.grid(axis="y", color=GRID, lw=1)
     ax.set_ylabel("People")
-    ax.set_xlabel("Day")
     _frame(ax, "People who opened the app each day", subtitle)
-    _legend(ax, ["Used it before", "New", prev_label], -0.01, 3)
+    _legend(ax, ["Returning users", "New users", prev_label], -0.01, 3)
     fig.savefig(path)
     plt.close(fig)
 
@@ -100,12 +101,12 @@ def daily_people_months(path, prev_dates, prev_people, cur_dates, cur_people, cu
                         marker=None):
     """The previous month as a grey line and this month as stacked bars, on one timeline."""
     fig, ax = plt.subplots(figsize=(W, H), dpi=DPI)
-    fig.subplots_adjust(left=0.13, right=0.98, top=0.72, bottom=0.16)
+    fig.subplots_adjust(left=0.13, right=0.97, top=0.72, bottom=0.1)
     pdays, cdays = list(map(d, prev_dates)), list(map(d, cur_dates))
     before = [p - k for p, k in zip(cur_people, cur_new)]
     ax.plot(pdays, prev_people, color=PREV, lw=2.2, label=prev_label)
-    ax.bar(cdays, before, width=0.78, color=RETURNING, label="Used it before")
-    ax.bar(cdays, cur_new, width=0.78, bottom=before, color=NEW, label="New")
+    ax.bar(cdays, before, width=0.78, color=RETURNING, label="Returning users")
+    ax.bar(cdays, cur_new, width=0.78, bottom=before, color=NEW, label="New users")
     top = max(max(prev_people, default=0), max(cur_people, default=0), 1)
     if marker:
         ax.axvline(marker[0], color=MUTED, lw=1, ls=(0, (2, 3)))
@@ -114,13 +115,13 @@ def daily_people_months(path, prev_dates, prev_people, cur_dates, cur_people, cu
     ax.set_xlim(mdates.date2num(pdays[0]) - 0.6, mdates.date2num(cdays[-1]) + 0.6)
     ax.yaxis.set_major_locator(MaxNLocator(5, integer=True))
     ax.yaxis.set_major_formatter(FuncFormatter(_thousands))
-    ax.xaxis.set_major_locator(mdates.WeekdayLocator(byweekday=mdates.MO))
+    # A tick on the 1st and 15th of each month: five labels fit, where one per Monday ran into each other.
+    ax.set_xticks([day for day in pdays + cdays if day.day in (1, 15)])
     ax.xaxis.set_major_formatter(FuncFormatter(_day_month))
     ax.grid(axis="y", color=GRID, lw=1)
     ax.set_ylabel("People")
-    ax.set_xlabel("Day (ticks on Mondays)")
     _frame(ax, "People who opened the app each day", subtitle)
-    _legend(ax, ["Used it before", "New", prev_label], -0.01, 3)
+    _legend(ax, ["Returning users", "New users", prev_label], -0.01, 3)
     fig.savefig(path)
     plt.close(fig)
 
@@ -154,12 +155,13 @@ def activities(path, labels, cur, prev, cur_label, prev_label, subtitle):
 
 
 def funnel(path, cur, prev, prev_label, subtitle):
-    """New people from opening the app to first practice, as shares of the new people who opened it.
+    """New users from opening the app to first practice, as shares of all the period's new users.
 
-    The second bar splits into people who signed up and guests. The previous period is a white tick.
+    The second bar splits into people who signed up and guests. The previous period's shares are listed
+    in a column on the right, clear of the bars and their labels.
     """
     fig, ax = plt.subplots(figsize=(W, H), dpi=DPI)
-    fig.subplots_adjust(left=0.335, right=0.94, top=0.72, bottom=0.15)
+    fig.subplots_adjust(left=0.335, right=0.97, top=0.72, bottom=0.15)
 
     def counts(f):
         return [f["new_people"], f["signed_up"] + f["guests"], f["finished_setup"], f["practised"]]
@@ -173,34 +175,31 @@ def funnel(path, cur, prev, prev_label, subtitle):
     ax.barh(1, signed, height=0.6, color=NEW)
     ax.barh(1, cur_pct[1] - signed, left=signed, height=0.6, color=GUEST)
 
-    prev_pct = [c / prev["new_people"] * 100 for c in counts(prev)] if prev["new_people"] else None
-    if prev_pct:
-        ax.scatter(prev_pct, y, marker="|", s=900, linewidths=3, color=FG, zorder=3)
-
     labels = [f"{cur_pct[0]:.0f}%  ({_thousands(cur_n[0])})",
               f"{cur_pct[1]:.0f}%  ({_thousands(cur['signed_up'])} + {_thousands(cur['guests'])})",
-              f"{cur_pct[2]:.0f}%  ({_thousands(cur_n[2])})", f"{cur_pct[3]:.0f}%  ({_thousands(cur_n[3])})"]
+              f"{cur_pct[2]:.0f}%  ({_thousands(cur_n[2])} of {_thousands(cur['signed_up'])})",
+              f"{cur_pct[3]:.0f}%  ({_thousands(cur_n[3])})"]
     for v, p, text in zip(y, cur_pct, labels):
-        inside = p > 60
-        x = p - 1.5 if inside else max(p, prev_pct[v] if prev_pct else 0) + 2
-        ax.text(x, v, text, va="center", ha="right" if inside else "left", fontsize=11.5, fontweight="bold",
-                color=DARK_TEXT if inside else FG)
+        inside = p > 55  # a long bar has room for its label; a short one gets it just past its end
+        ax.text(p - 1.5 if inside else p + 1.5, v, text, va="center", ha="right" if inside else "left",
+                fontsize=11.5, fontweight="bold", color=DARK_TEXT if inside else FG)
+
+    if prev["new_people"]:
+        ax.text(FUNNEL_AXIS - 1, -0.6, prev_label, va="center", ha="right", fontsize=11, color=MUTED)
+        for v, c in zip(y, counts(prev)):
+            ax.text(FUNNEL_AXIS - 1, v, f"{c / prev['new_people'] * 100:.0f}%", va="center", ha="right",
+                    fontsize=11.5, color=MUTED)
     ax.set_yticks(y, FUNNEL_STEPS)
     ax.tick_params(axis="y", labelcolor=FG, labelsize=12)
-    ax.invert_yaxis()
-    ax.set_xlim(0, 100)
+    ax.set_ylim(len(y) - 0.5, -0.85)  # first step at the top, with room above it for the column heading
+    ax.set_xlim(0, FUNNEL_AXIS)
+    ax.set_xticks(range(0, 101, 20))
     ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _p: f"{x:.0f}%"))
     ax.grid(axis="x", color=GRID, lw=1)
-    ax.set_xlabel("Share of new people who opened the app")
-    ax.set_ylabel("Step")
-    _frame(ax, "New people: opening the app to first practice", subtitle)
-    handles = [Patch(color=NEW), Patch(color=GUEST)]
-    names = ["Signed up", "Guest"]
-    if prev_pct:
-        handles.append(Line2D([], [], marker="|", ls="", ms=18, mew=3, color=FG))
-        names.append(prev_label)
-    ax.legend(handles, names, loc="lower left", bbox_to_anchor=(-0.49, 1.02), ncol=3, frameon=False,
-              labelcolor=FG)
+    ax.set_xlabel("Share of new users", x=50 / FUNNEL_AXIS)
+    _frame(ax, "New users: their first day", subtitle)
+    ax.legend([Patch(color=NEW), Patch(color=GUEST)], ["Signed up", "Guest"], loc="lower left",
+              bbox_to_anchor=(-0.49, 1.02), ncol=2, frameon=False, labelcolor=FG)
     fig.savefig(path)
     plt.close(fig)
 
@@ -236,8 +235,8 @@ def period_charts(kind: str, cur: dict, prev: dict, outdir: str,
     if weekly:
         daily_people_week(os.path.join(outdir, name), cur["daily_dates"], cur["daily_people"], cur["daily_new"],
                           prev["daily_people"], prev_label, people_sub)
-        alt = (f"Bar chart: people who opened the app each day, {range_label(start, end)}, split into new and "
-               f"returning, with {prev_name} as a dashed line.")
+        alt = (f"Bar chart: people who opened the app each day, {range_label(start, end)}, split into returning "
+               f"and new users, with {prev_name} as a dashed line.")
     else:
         marker = None
         if pstart < tracking_start <= end:
@@ -245,7 +244,7 @@ def period_charts(kind: str, cur: dict, prev: dict, outdir: str,
         daily_people_months(os.path.join(outdir, name), prev["daily_dates"], prev["daily_people"],
                             cur["daily_dates"], cur["daily_people"], cur["daily_new"], prev_label, people_sub,
                             marker)
-        alt = (f"Chart: people who opened the app each day; {month} as bars split into new and returning, "
+        alt = (f"Chart: people who opened the app each day; {month} as bars split into returning and new users, "
                f"{prev_label} as a grey line.")
     out.append((name, alt))
 
@@ -259,9 +258,9 @@ def period_charts(kind: str, cur: dict, prev: dict, outdir: str,
     f = cur["funnel"]
     if f["new_people"]:
         name = f"{kind}-funnel.png"
-        sub = (f"{f['installed']:,} installs {when} · {f['installed'] - f['saw_screen']:,} never opened it · "
-               f"{f['returning']:,} returning (left out)")
+        sub = f"{f['new_people']:,} new users {when} · within one day of installing"
         funnel(os.path.join(outdir, name), f, prev["funnel"], prev_label, sub)
-        out.append((name, "Funnel chart: share of new people who opened the app and then signed up or continued "
-                          f"as a guest, finished setup, and read or practiced on day one, compared with {prev_name}."))
+        out.append((name, "Funnel chart: share of new users who signed up or "
+                          "continued as a guest, finished setup, and read or practiced on day one, compared with "
+                          f"{prev_name}."))
     return out

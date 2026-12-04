@@ -4,11 +4,15 @@ Posts WeBuddhist app analytics from PostHog to the team's Discord channel, writt
 
 | Report  | When (IST)                | Cron (UTC)    | Covers                                   | Compared with                  |
 |---------|---------------------------|---------------|------------------------------------------|--------------------------------|
-| Daily   | Every day, 9:00 AM        | `30 3 * * *`  | Yesterday                                | The day before, and the 7 days before |
-| Weekly  | Mondays, 9:15 AM          | `45 3 * * 1`  | The Monday to Sunday that just ended     | The week before                |
-| Monthly | 1st of the month, 9:30 AM | `0 4 1 * *`   | The calendar month that just ended       | The month before               |
+| Daily   | Every day, 9:00 AM        | `30 3 * * *`  | Yesterday                                | Nothing: numbers only (see below for the colour bar) |
+| Weekly  | Mondays, 9:15 AM          | `45 3 * * 1`  | The Monday to Sunday that just ended     | The week before, in the charts only |
+| Monthly | 1st of the month, 9:30 AM | `0 4 1 * *`   | The calendar month that just ended       | The month before, in the charts only |
 
 GitHub runs cron in UTC and sometimes starts scheduled runs a few minutes late. Days are UTC days, the PostHog project's timezone, so a day runs from 5:30 AM to 5:30 AM IST and matches the PostHog dashboard.
+
+The daily report is six numbers and no comparisons. Its colour bar is the one hint of a trend: green when the day's users are 5% or more above the average of the 7 days before, red when 5% or more below, blue otherwise.
+
+The weekly and monthly reports are kept short: the same headline numbers as the daily report, then three sections of a few lines each, **People**, **What people did** and **New users: their first day**. Every line is that period's own number, with no "vs last week" on it; the charts show the period before. A number from the headline isn't repeated in a section, and the sections use the headline's words ("new users").
 
 The weekly and monthly reports attach three PNG charts drawn on the runner with matplotlib. No data goes to an outside chart service. If Discord refuses the images, the report is posted without them.
 
@@ -115,22 +119,23 @@ All figures are counts of people or medians across people, computed inside PostH
 | In the report | Counted as |
 |---|---|
 | People who opened the app | Unique people with at least one screen view in the mobile app |
-| New | People who installed the app in the period and opened it (a screen appeared within a day of the install). Counted from the install, not the first screen, because the app resets the PostHog ID on logout or an expired login, which would make old users look new |
+| New | People who installed the app for the first time in the period and opened it (a screen appeared within a day of the install). Two kinds of people are left out and count as returning: someone who had installed before and installs again, and someone who signs in to an account they already had (a login within a day of installing, with no welcome setup, which only new accounts get). The daily numbers add up to the weekly and monthly ones. Counted from the install, not the first screen, because the app resets the PostHog ID on logout or an expired login, which would make old users look new |
 | Returning | People who used the app in the period and had already used it before: users minus new |
 | Daily / weekly / monthly active users | Same as "People who opened the app": unique people with at least one screen view in the day, week or month. Shown as the total after new and returning users |
 | Practiced (daily) | Unique people who, on the report day, opened a text in the reader, opened a plan day, started the mala or started the timer |
 | Downloads | Airbridge's app installs in the period (its "Installs (App)", in the app's timezone): first installs plus re-installs, counted once the app is opened, once per device per day. Downloads that are never opened aren't counted; the Play Console and App Store Connect have those. Shown only when Airbridge is set up. The latest day can still rise a little after Airbridge's 9 PM UTC correction |
 | Total since 25 Sep (monthly report only) | Users: unique people with at least one screen view since tracking started on 25 Sep. Downloads: Airbridge's app installs from 25 Sep to the end of the month |
-| Came back | Of last week's (or month's) new people, the share who opened the app again in this one |
-| Time on screen | Each person's time with the app on screen that day: within each app session, the time from one event to the next, leaving out stretches in the background (from the app going to the background until it opens again). The report shows the middle person (half had it on screen longer, half shorter), the share under a minute and the share at half an hour or more. Times are rounded to what people can picture (45 sec, 4½ min, 12 min), and changes are given in minutes from those rounded figures |
+| Came back | Of last week's (or month's) new users, the share who opened the app again in this one. The group is the same people that period's report counted as "new users" |
+| How often they came | Each person's number of days with at least one screen view in the week (one day only, 2–3 days, 4 days or more) or month (one day only, 2–4, 5–14, 15 days or more) |
+| Time on screen | Each person's time with the app on screen that day: within each app session, the time from one event to the next, leaving out stretches in the background (from the app going to the background until it opens again). The report shows the middle person (the median: half had it on screen longer, half shorter) and, in the weekly and monthly reports, the share of person-days under a minute and at half an hour or more. Times are rounded to what people can picture (45 sec, 4½ min, 12 min) |
 | Read a text, joined a live session, opened a plan | Unique people who opened the reader, entered a live group session, or opened a plan |
 | Phones | Each person counted once, under the platform they used most |
 | Main reading language | Each reader counted once, under the language they read in most |
-| From opening the app to first practice | New people who installed in the period, and what each did within 24 hours: installs that never showed a screen (the app started in the background) and returning users (an existing account, so no welcome setup) are shown on their own and left out of the funnel; of the new people who opened the app: signed up (a login followed by the welcome setup, which only new accounts get) or continued as a guest; people who signed up and finished the welcome setup; read, joined a live session, opened a plan day, or started the mala or timer. Steps are checked one by one, not in a fixed order |
+| New users: their first day | The period's new users, and what each did from the install to 24 hours after it: signed up (a login followed by the welcome setup) or continued as a guest, with the rest shown as "left"; signed up and finished the welcome setup (in the chart only); read, joined a live session, opened a plan day, or started the mala or timer. Steps are checked one by one, not in a fixed order, and none counts after the 24 hours |
 | Crash-free | Of the app installations that opened the app (Firebase sessions), the share that had no crash closing the app. Firebase exports this once a day at no fixed time, so the daily report shows the day before yesterday, and a week or month stops there too |
 | Notifications reached | Firebase's share of notifications delivered to Android phones that share usage data with Google, weighted across all messages. It runs up to 5 days behind and has no iPhone figures. Weekly and monthly reports show the latest days Firebase has |
 
-Tracking went live on 25 Sep 2026 (`TRACKING_START` in `wbreport/config.py`). A comparison period that starts before that date shows its totals side by side and compares per-day figures only.
+Tracking went live on 25 Sep 2026 (`TRACKING_START` in `wbreport/config.py`). A week or month that starts before that date is only partly tracked; the charts say so when they show it as the period before.
 
 ## Keeping the schedules running
 
