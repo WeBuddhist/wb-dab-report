@@ -4,11 +4,11 @@ Posts WeBuddhist app analytics from PostHog to the team's Discord channel, writt
 
 | Report  | When (IST)                | Cron (UTC)    | Covers                                   | Compared with                  |
 |---------|---------------------------|---------------|------------------------------------------|--------------------------------|
-| Daily   | Every day, 9:00 AM        | `30 3 * * *`  | Yesterday                                | Nothing: numbers only (see below for the colour bar) |
-| Weekly  | Mondays, 9:15 AM          | `45 3 * * 1`  | The Monday to Sunday that just ended     | The week before, in the charts only |
-| Monthly | 1st of the month, 9:30 AM | `0 4 1 * *`   | The calendar month that just ended       | The month before, in the charts only |
+| Daily   | Every day, 6:37 AM        | `7 1 * * *`   | Yesterday                                | Nothing: numbers only (see below for the colour bar) |
+| Weekly  | Mondays, 6:52 AM          | `22 1 * * 1`  | The Monday to Sunday that just ended     | The week before, in the charts only |
+| Monthly | 1st of the month, 7:07 AM | `37 1 1 * *`  | The calendar month that just ended       | The month before, in the charts only |
 
-GitHub runs cron in UTC and sometimes starts scheduled runs a few minutes late. Days are UTC days, the PostHog project's timezone, so a day runs from 5:30 AM to 5:30 AM IST and matches the PostHog dashboard.
+GitHub runs cron in UTC and starts scheduled runs late when it is busy, worst at the top and half of the hour; in December 2026 the daily run at 03:30 UTC started 6 to 20 hours late. So the times are early and off those slots, but a report can still arrive later than shown. Days are UTC days, the PostHog project's timezone, so a day runs from 5:30 AM to 5:30 AM IST and matches the PostHog dashboard.
 
 The daily report is seven numbers and no comparisons: the six headline numbers and notification opens, plus a live-session line on days when anyone joined one, naming the live event most of them joined (its English title when anyone saw it in English). Its colour bar is the one hint of a trend: green when the day's users are 5% or more above the average of the 7 days before, red when 5% or more below, blue otherwise.
 

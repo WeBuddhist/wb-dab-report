@@ -2,8 +2,10 @@ name: Daily report → Discord
 
 on:
   schedule:
-    # 03:30 UTC = 09:00 IST, every day. Reports on the previous day (UTC, 5:30 AM to 5:30 AM IST).
-    - cron: "30 3 * * *"
+    # 01:07 UTC = 06:37 IST, every day. Reports on the previous day (UTC, 5:30 AM to 5:30 AM IST), which
+    # ended an hour before. Off the busy :00/:30 slots and early, because GitHub starts scheduled runs late
+    # when it is busy (6 to 20 hours late in December 2026 at 03:30 UTC).
+    - cron: "7 1 * * *"
   workflow_dispatch: # manual runs post to the test channel
     inputs:
       date:

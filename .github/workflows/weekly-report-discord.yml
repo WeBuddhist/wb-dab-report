@@ -2,8 +2,9 @@ name: Weekly report → Discord
 
 on:
   schedule:
-    # 03:45 UTC on Mondays = 09:15 IST. Reports on the Monday-to-Sunday week that just ended.
-    - cron: "45 3 * * 1"
+    # 01:22 UTC on Mondays = 06:52 IST. Reports on the Monday-to-Sunday week that just ended.
+    # Off the busy :00/:30 slots and early, as GitHub starts scheduled runs late when it is busy.
+    - cron: "22 1 * * 1"
   workflow_dispatch: # manual runs post to the test channel
     inputs:
       date:
