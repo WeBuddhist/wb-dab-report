@@ -214,6 +214,11 @@ def daily_payload(s: dict, dashboard_url: str = config.DASHBOARD_URL, extras: di
             f"🔁 **{n(max(total - new, 0))}** returning users",
             f"👥 **{n(total)}** daily active users",
         ]),
+        "\n".join(
+            # Live sessions only run on event days; a 0 every other day would be noise.
+            ([line("📺", "joined a live session", "live_people")] if s["live_people"][i] else [])
+            + [line("🔔", "opened a notification", "push_open_people")]
+        ),
     ]
     avg_people = mean(s["people"][week])
     ratio = s["people"][i] / avg_people - 1 if avg_people else 0
@@ -345,6 +350,7 @@ def period_payload(kind: str, cur: dict, prev: dict, tracking_start: dt.date = c
         people_lines.append(f"Each day, **{pct(spread['quick_people'], spread['timed_people'])}** closed it within a "
                             f"minute · **{pct(spread['long_people'], spread['timed_people'])}** stayed half an hour "
                             "or more")
+    people_lines.append(f"**{n(a['push_open'])}** opened a notification")
     tot = sum(plat.values())
     if tot:
         people_lines.append(f"Android **{pct(plat['Android'], tot)}** · iPhone & iPad "
@@ -357,6 +363,8 @@ def period_payload(kind: str, cur: dict, prev: dict, tracking_start: dt.date = c
         f"**{n(a['mala'])}** used the mala counter · {n(a['mala_rounds'])} rounds",
         f"**{n(a['timer'])}** finished a meditation timer",
         f"**{n(a['live'])}** joined a live session",
+        f"**{n(a['follow'])}** followed a space · {n(a['prayed'])} prayed for a request · "
+        f"{n(a['prayer_request'])} asked for prayers",
     ]
     if sum(cur["languages"].values()):
         did_lines.append(f"Reading language: {_lang_line(cur['languages'])}")
@@ -380,6 +388,11 @@ def period_payload(kind: str, cur: dict, prev: dict, tracking_start: dt.date = c
             f"({pct(got_in, new_users)}) · {n(new_users - got_in)} left",
             f"**{n(f['practised'])}** read or practiced on day one ({pct(f['practised'], new_users)})",
         ]
+        methods = [(label, f[key]) for label, key in (
+            ("Google", "signed_up_google"), ("Apple", "signed_up_apple"), ("phone", "signed_up_phone"),
+            ("email", "signed_up_email"), ("guest", "guests")) if f[key]]
+        if methods:
+            new_lines.insert(1, "Of those: " + " · ".join(f"{label} {n(c)}" for label, c in methods))
     else:
         new_lines = [f"No new users {when}."]
 

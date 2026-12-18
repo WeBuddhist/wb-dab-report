@@ -17,7 +17,11 @@ SIGNED_IN = ("auth_login_succeeded", "auth_guest_started")
 SETUP_STARTED = "onboarding_started"  # only new accounts see the setup
 SETUP_DONE = "onboarding_completed"
 FUNNEL_KEYS = ("installed", "saw_screen", "returning", "new_people", "signed_up", "guests", "finished_setup",
-               "practised", "returning_practised")
+               "practised", "returning_practised", "signed_up_google", "signed_up_apple", "signed_up_phone",
+               "signed_up_email")
+# Sign-up method as the app reports it -> funnel key. `sms` is phone sign-in.
+SIGNUP_METHODS = {"google": "signed_up_google", "apple": "signed_up_apple", "sms": "signed_up_phone",
+                  "email": "signed_up_email"}
 FIRST_PRACTICE = ("reader_opened", "group_event_live_entered", "plan_day_viewed", "mala_session_started",
                   "timer_started", "recitation_collection_opened")
 
@@ -28,8 +32,41 @@ PRACTICE = ("reader_opened", "plan_day_viewed", "mala_session_started", "timer_s
 ACTIVITY_COLUMNS = {
     "read": "readers", "live": "live_people", "plan_open": "plan_openers", "plan_day": "plan_day_people",
     "plan_days_completed": "plan_days_completed", "mala": "mala_people", "mala_rounds": "mala_rounds",
-    "timer": "timer_people",
+    "timer": "timer_people", "push_open": "push_open_people", "follow": "follow_people",
+    "prayed": "prayed_people", "prayer_request": "prayer_request_people",
 }
+
+
+# Real app data only: leaves out debug builds, builds pointed at a non-production server and the LBDFI app
+# (app ID com.webuddhist.lbdfi, mostly version 1.0.0 but not always), which send to the same PostHog
+# project. Versions before 2.48.0 send no environment or build mode; they are all production builds, so a
+# missing value counts as real. Only PostHog's own `$set` updates lack an app ID, and no query reads them.
+_REAL = ("coalesce(properties.environment, 'production') = 'production'"
+         " AND coalesce(properties.build_mode, '') != 'debug'"
+         " AND coalesce(properties.$app_namespace, 'org.pecha.app') = 'org.pecha.app'")
+
+
+# Who an event is counted under: the app installation, not the PostHog person. The app gives a phone a new
+# PostHog ID after an expired login, a logout and some updates; someone who then stays signed out or goes on
+# as a guest became a second "person" (about 17 a day in December 2026). Newer app builds send on every event
+# an `install_id`, kept on the phone until the app is uninstalled. Events without it (older versions, or sent
+# before the update) take the install_id their person sends later in the same window, so updating
+# mid-month doesn't count someone twice. With neither, the PostHog person is used, as before.
+_UID = "coalesce(nullIf(toString(properties.install_id), ''), install_map.install_id, toString(person_id))"
+
+
+def _install_map(start: dt.date, end: dt.date) -> str:
+    """Join that gives each PostHog person in the window the install_id they sent (see _UID)."""
+    return f"""
+    LEFT JOIN (
+      SELECT person_id AS map_person, argMax(toString(properties.install_id), timestamp) AS install_id
+      FROM events
+      WHERE timestamp >= {_ts(start)}
+        AND timestamp < {_ts(end)}
+        AND properties.install_id IS NOT NULL
+        AND {_REAL}
+      GROUP BY map_person
+    ) AS install_map ON events.person_id = install_map.map_person"""
 
 
 def _ts(day: dt.date) -> str:
@@ -46,7 +83,7 @@ def _period(cur_start: dt.date, column: str = "timestamp") -> str:
 
 def _new_people(start: dt.date, end: dt.date, extra_columns: str = "", extra_events: tuple[str, ...] = (),
                 upto: dt.date | None = None) -> str:
-    """One row per person whose first install ever falls between `start` and `end`.
+    """One row per installation (see _UID) whose first install ever falls between `start` and `end`.
 
     Installs are looked up from the start of the project, so someone who installed earlier and installs
     again (a new phone, a reinstall) isn't counted a second time, and a day, a week and a month all give
@@ -54,14 +91,15 @@ def _new_people(start: dt.date, end: dt.date, extra_columns: str = "", extra_eve
     """
     events = ("$screen",) + extra_events
     return f"""
-    SELECT person_id,
+    SELECT {_UID} AS uid,
            minIf(timestamp, event = 'Application Installed') AS installed_at,
            groupArrayIf(toUnixTimestamp(timestamp), event = '$screen') AS screen_times{extra_columns}
-    FROM events
+    FROM events{_install_map(start - DAY, upto or end + DAY)}
     WHERE timestamp < {_ts(upto or end + DAY)}
+      AND {_REAL}
       AND ((event = 'Application Installed' AND timestamp >= {_ts(config.HISTORY_START)})
            OR (event IN {_in(events)} AND timestamp >= {_ts(start - DAY)}))
-    GROUP BY person_id
+    GROUP BY uid
     HAVING installed_at >= {_ts(start)} AND installed_at < {_ts(end)}"""
 
 
@@ -97,18 +135,19 @@ def q_daily_activity(start: dt.date, end: dt.date) -> str:
     """People per day: opened the app (by platform), read a text, opened a notification, joined a live session."""
     return f"""
 SELECT toString(toDate(timestamp)) AS day,
-       toInt(count(DISTINCT if(event = '$screen', person_id, NULL))) AS people,
-       toInt(count(DISTINCT if(event = '$screen' AND properties.$os = 'Android', person_id, NULL))) AS android,
-       toInt(count(DISTINCT if(event = '$screen' AND properties.$os != 'Android', person_id, NULL))) AS apple,
-       toInt(count(DISTINCT if(event = 'reader_opened', person_id, NULL))) AS readers,
-       toInt(count(DISTINCT if(event = '$push_notification_opened', person_id, NULL))) AS push_open_people,
-       toInt(count(DISTINCT if(event = 'group_event_live_entered', person_id, NULL))) AS live_people,
-       toInt(count(DISTINCT if(event = 'Application Installed', person_id, NULL))) AS installs,
-       toInt(count(DISTINCT if(event IN {_in(PRACTICE)}, person_id, NULL))) AS practised
-FROM events
+       toInt(count(DISTINCT if(event = '$screen', {_UID}, NULL))) AS people,
+       toInt(count(DISTINCT if(event = '$screen' AND properties.$os = 'Android', {_UID}, NULL))) AS android,
+       toInt(count(DISTINCT if(event = '$screen' AND properties.$os != 'Android', {_UID}, NULL))) AS apple,
+       toInt(count(DISTINCT if(event = 'reader_opened', {_UID}, NULL))) AS readers,
+       toInt(count(DISTINCT if(event = 'push_notification_opened', {_UID}, NULL))) AS push_open_people,
+       toInt(count(DISTINCT if(event = 'group_event_live_entered', {_UID}, NULL))) AS live_people,
+       toInt(count(DISTINCT if(event = 'Application Installed', {_UID}, NULL))) AS installs,
+       toInt(count(DISTINCT if(event IN {_in(PRACTICE)}, {_UID}, NULL))) AS practised
+FROM events{_install_map(start, end)}
 WHERE timestamp >= {_ts(start)}
+  AND {_REAL}
   AND timestamp < {_ts(end)}
-  AND event IN {_in(("$screen", "$push_notification_opened", "group_event_live_entered", "Application Installed")
+  AND event IN {_in(("$screen", "push_notification_opened", "group_event_live_entered", "Application Installed")
                     + PRACTICE)}
 GROUP BY day
 ORDER BY day
@@ -140,12 +179,13 @@ def q_totals(day: dt.date) -> str:
     """Everyone who has used the app, and every install recorded, since tracking started: up to the end of the
     report day, and up to the day before (the difference is what the report day added)."""
     return f"""
-SELECT toInt(uniqIf(person_id, event = '$screen')) AS people,
-       toInt(uniqIf(person_id, event = '$screen' AND timestamp < {_ts(day)})) AS people_before,
-       toInt(uniqIf(person_id, event = 'Application Installed')) AS installs,
-       toInt(uniqIf(person_id, event = 'Application Installed' AND timestamp < {_ts(day)})) AS installs_before
-FROM events
+SELECT toInt(uniqIf({_UID}, event = '$screen')) AS people,
+       toInt(uniqIf({_UID}, event = '$screen' AND timestamp < {_ts(day)})) AS people_before,
+       toInt(uniqIf({_UID}, event = 'Application Installed')) AS installs,
+       toInt(uniqIf({_UID}, event = 'Application Installed' AND timestamp < {_ts(day)})) AS installs_before
+FROM events{_install_map(config.TRACKING_START, day + DAY)}
 WHERE timestamp >= {_ts(config.TRACKING_START)}
+  AND {_REAL}
   AND timestamp < {_ts(day + DAY)}
   AND event IN ('$screen', 'Application Installed')
 """
@@ -168,20 +208,22 @@ def _person_days(start: dt.date, end: dt.date) -> str:
            sum(if(in_background, 0, gap)) AS secs
     FROM (
       SELECT properties.$session_id AS sid,
-             person_id AS pid,
+             {_UID} AS pid,
              toDate(timestamp) AS day0,
              dateDiff('second', lagInFrame(timestamp, 1, timestamp) OVER upto_now, timestamp) AS gap,
              -- in the background since the previous event if the app's latest close is newer than its latest open
              coalesce(max(if(event = 'Application Backgrounded', timestamp, NULL)) OVER before_now, toDateTime(0))
                > coalesce(max(if(event = 'Application Opened', timestamp, NULL)) OVER before_now, toDateTime(0))
                AS in_background
-      FROM events
+      FROM events{_install_map(start, end)}
       WHERE timestamp >= {_ts(start)}
+        AND {_REAL}
         AND timestamp < {_ts(end)}
         AND properties.$session_id IN (
           SELECT properties.$session_id
           FROM events
           WHERE event = '$screen'
+            AND {_REAL}
             AND properties.$session_id IS NOT NULL
             AND timestamp >= {_ts(start)}
             AND timestamp < {_ts(end)}
@@ -222,22 +264,28 @@ LIMIT 500
 def q_period_activity(prev: Period, cur: Period) -> str:
     return f"""
 SELECT {_period(cur.start)} AS period,
-       toInt(count(DISTINCT if(event = '$screen', person_id, NULL))) AS people,
-       toInt(count(DISTINCT if(event = 'reader_opened', person_id, NULL))) AS readers,
-       toInt(count(DISTINCT if(event = 'group_event_live_entered', person_id, NULL))) AS live_people,
-       toInt(count(DISTINCT if(event = 'plan_viewed', person_id, NULL))) AS plan_openers,
-       toInt(count(DISTINCT if(event = 'plan_day_completed', person_id, NULL))) AS plan_day_people,
+       toInt(count(DISTINCT if(event = '$screen', {_UID}, NULL))) AS people,
+       toInt(count(DISTINCT if(event = 'reader_opened', {_UID}, NULL))) AS readers,
+       toInt(count(DISTINCT if(event = 'group_event_live_entered', {_UID}, NULL))) AS live_people,
+       toInt(count(DISTINCT if(event = 'plan_viewed', {_UID}, NULL))) AS plan_openers,
+       toInt(count(DISTINCT if(event = 'plan_day_completed', {_UID}, NULL))) AS plan_day_people,
        toInt(countIf(event = 'plan_day_completed')) AS plan_days_completed,
-       toInt(count(DISTINCT if(event = 'mala_session_started', person_id, NULL))) AS mala_people,
+       toInt(count(DISTINCT if(event = 'mala_session_started', {_UID}, NULL))) AS mala_people,
        toInt(countIf(event = 'mala_round_completed')) AS mala_rounds,
-       toInt(count(DISTINCT if(event = 'timer_completed', person_id, NULL))) AS timer_people,
-       toInt(count(DISTINCT if(event = 'Application Installed', person_id, NULL))) AS installs,
-       toInt(count(DISTINCT if(event IN {_in(PRACTICE)}, person_id, NULL))) AS practised
-FROM events
+       toInt(count(DISTINCT if(event = 'timer_completed', {_UID}, NULL))) AS timer_people,
+       toInt(count(DISTINCT if(event = 'push_notification_opened', {_UID}, NULL))) AS push_open_people,
+       toInt(count(DISTINCT if(event = 'group_followed', {_UID}, NULL))) AS follow_people,
+       toInt(count(DISTINCT if(event = 'prayer_request_prayed', {_UID}, NULL))) AS prayed_people,
+       toInt(count(DISTINCT if(event = 'prayer_request_created', {_UID}, NULL))) AS prayer_request_people,
+       toInt(count(DISTINCT if(event = 'Application Installed', {_UID}, NULL))) AS installs,
+       toInt(count(DISTINCT if(event IN {_in(PRACTICE)}, {_UID}, NULL))) AS practised
+FROM events{_install_map(prev.start, cur.end)}
 WHERE timestamp >= {_ts(prev.start)}
+  AND {_REAL}
   AND timestamp < {_ts(cur.end)}
   AND event IN {_in(("$screen", "group_event_live_entered", "plan_viewed", "plan_day_completed",
-                     "mala_round_completed", "timer_completed", "Application Installed") + PRACTICE)}
+                     "mala_round_completed", "timer_completed", "push_notification_opened", "group_followed",
+                     "prayer_request_prayed", "prayer_request_created", "Application Installed") + PRACTICE)}
 GROUP BY period
 """
 
@@ -260,30 +308,32 @@ FROM (
   SELECT period, 'platform' AS kind, argMax(platform, n) AS key
   FROM (
     SELECT {_period(cur.start)} AS period,
-           person_id,
+           {_UID} AS uid,
            if(properties.$os = 'Android', 'Android', 'iPhone & iPad') AS platform,
            count() AS n
-    FROM events
+    FROM events{_install_map(prev.start, cur.end)}
     WHERE event = '$screen'
+      AND {_REAL}
       AND timestamp >= {_ts(prev.start)}
       AND timestamp < {_ts(cur.end)}
-    GROUP BY period, person_id, platform
+    GROUP BY period, uid, platform
   )
-  GROUP BY period, person_id
+  GROUP BY period, uid
   UNION ALL
   SELECT period, 'language' AS kind, argMax(language, n) AS key
   FROM (
     SELECT {_period(cur.start)} AS period,
-           person_id,
+           {_UID} AS uid,
            coalesce(properties.language, 'unknown') AS language,
            count() AS n
-    FROM events
+    FROM events{_install_map(prev.start, cur.end)}
     WHERE event = 'reader_opened'
+      AND {_REAL}
       AND timestamp >= {_ts(prev.start)}
       AND timestamp < {_ts(cur.end)}
-    GROUP BY period, person_id, language
+    GROUP BY period, uid, language
   )
-  GROUP BY period, person_id
+  GROUP BY period, uid
 )
 GROUP BY period, kind, key
 ORDER BY period, kind, people DESC
@@ -310,13 +360,14 @@ def q_days_active(prev: Period, cur: Period) -> str:
 SELECT period, toInt(active_days) AS active_days, toInt(count()) AS people
 FROM (
   SELECT {_period(cur.start)} AS period,
-         person_id,
+         {_UID} AS uid,
          count(DISTINCT toDate(timestamp)) AS active_days
-  FROM events
+  FROM events{_install_map(prev.start, cur.end)}
   WHERE event = '$screen'
+    AND {_REAL}
     AND timestamp >= {_ts(prev.start)}
     AND timestamp < {_ts(cur.end)}
-  GROUP BY period, person_id
+  GROUP BY period, uid
 )
 GROUP BY period, active_days
 ORDER BY period, active_days
@@ -345,6 +396,12 @@ def q_funnel(prev: Period, cur: Period) -> str:
     collect = "".join(f""",
            groupArrayIf(toUnixTimestamp(timestamp), {condition}) AS {name}_times"""
                       for name, condition in steps.items())
+    # The method of the person's first login: for a new user who signed up, the sign-up itself.
+    collect += """,
+           argMinIf(properties.method, timestamp, event = 'auth_login_succeeded') AS first_method"""
+    by_method = "".join(f""",
+       toInt(countIf(is_new AND did_login AND did_setup_start AND first_method = '{method}')) AS {key}"""
+                        for method, key in SIGNUP_METHODS.items())
     checks = "".join(f""",
          {_on_day_one(name + '_times')} AS did_{name}""" for name in steps)
     events = SIGNED_IN + (SETUP_STARTED, SETUP_DONE) + FIRST_PRACTICE
@@ -358,9 +415,10 @@ SELECT period,
        toInt(countIf(is_new AND did_guest AND NOT did_login)) AS guests,
        toInt(countIf(is_new AND did_login AND did_setup_start AND did_setup)) AS finished_setup,
        toInt(countIf(is_new AND (did_login OR did_guest) AND did_practise)) AS practised,
-       toInt(countIf(is_returning AND did_practise)) AS returning_practised
+       toInt(countIf(is_returning AND did_practise)) AS returning_practised{by_method}
 FROM (
   SELECT {_period(cur.start, 'installed_at')} AS period,
+         first_method,
          {_OPENED} AS is_opened{checks},
          is_opened AND did_login AND NOT did_setup_start AS is_returning,
          is_opened AND NOT is_returning AS is_new
@@ -379,10 +437,11 @@ FROM (
   SELECT 'text' AS kind,
          coalesce(properties.text_title, '') AS title,
          coalesce(properties.language, '') AS lang,
-         toInt(count(DISTINCT person_id)) AS people,
+         toInt(count(DISTINCT {_UID})) AS people,
          toInt(0) AS extra
-  FROM events
+  FROM events{_install_map(cur.start, cur.end)}
   WHERE event = 'reader_opened'
+    AND {_REAL}
     AND timestamp >= {_ts(cur.start)}
     AND timestamp < {_ts(cur.end)}
   GROUP BY title, lang
@@ -396,10 +455,11 @@ FROM (
   SELECT 'plan' AS kind,
          coalesce(properties.plan_name, '') AS title,
          '' AS lang,
-         toInt(count(DISTINCT if(event = 'plan_viewed', person_id, NULL))) AS people,
-         toInt(count(DISTINCT if(event = 'plan_day_completed', person_id, NULL))) AS extra
-  FROM events
+         toInt(count(DISTINCT if(event = 'plan_viewed', {_UID}, NULL))) AS people,
+         toInt(count(DISTINCT if(event = 'plan_day_completed', {_UID}, NULL))) AS extra
+  FROM events{_install_map(cur.start, cur.end)}
   WHERE event IN ('plan_viewed', 'plan_day_completed')
+    AND {_REAL}
     AND timestamp >= {_ts(cur.start)}
     AND timestamp < {_ts(cur.end)}
   GROUP BY title

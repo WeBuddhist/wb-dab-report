@@ -10,7 +10,7 @@ Posts WeBuddhist app analytics from PostHog to the team's Discord channel, writt
 
 GitHub runs cron in UTC and sometimes starts scheduled runs a few minutes late. Days are UTC days, the PostHog project's timezone, so a day runs from 5:30 AM to 5:30 AM IST and matches the PostHog dashboard.
 
-The daily report is six numbers and no comparisons. Its colour bar is the one hint of a trend: green when the day's users are 5% or more above the average of the 7 days before, red when 5% or more below, blue otherwise.
+The daily report is seven numbers and no comparisons: the six headline numbers and notification opens, plus a live-session line on days when anyone joined one. Its colour bar is the one hint of a trend: green when the day's users are 5% or more above the average of the 7 days before, red when 5% or more below, blue otherwise.
 
 The weekly and monthly reports are kept short: the same headline numbers as the daily report, then three sections of a few lines each, **People**, **What people did** and **New users: their first day**. Every line is that period's own number, with no "vs last week" on it; the charts show the period before. A number from the headline isn't repeated in a section, and the sections use the headline's words ("new users").
 
@@ -116,6 +116,10 @@ To include the other sources locally, export the same secrets and variables. For
 
 All figures are counts of people or medians across people, computed inside PostHog (or the other source). No names, IDs or per-person rows leave those services. The repository is public, so the script never prints the numbers in the Actions log.
 
+Every PostHog figure leaves out test data: debug builds, builds pointed at a non-production server, and the LBDFI app (app ID `com.webuddhist.lbdfi`), which all send to the same project. Versions before 2.48.0 send no environment or build mode; they were all production builds, so they count.
+
+**Who counts as one user.** A user is one installation of the app. The app gives a phone a new PostHog ID after an expired login, a logout and some updates; someone who then stayed signed out or went on as a guest used to count as a second person (about 17 a day in December 2026, so active users were 6–14% too high). From the app version that sends `install_id` on every event, the reports count installations: an event without it takes the `install_id` its PostHog person sends later in the same day, week or month, and only with neither is the PostHog person used, as before. So two accounts on one phone are one user, and one person on two phones is two. Sign-ups and guest starts still count accounts.
+
 | In the report | Counted as |
 |---|---|
 | People who opened the app | Unique people with at least one screen view in the mobile app |
@@ -129,9 +133,11 @@ All figures are counts of people or medians across people, computed inside PostH
 | How often they came | Each person's number of days with at least one screen view in the week (one day only, 2–3 days, 4 days or more) or month (one day only, 2–4, 5–14, 15 days or more) |
 | Time on screen | Each person's time with the app on screen that day: within each app session, the time from one event to the next, leaving out stretches in the background (from the app going to the background until it opens again). The report shows the middle person (the median: half had it on screen longer, half shorter) and, in the weekly and monthly reports, the share of person-days under a minute and at half an hour or more. Times are rounded to what people can picture (45 sec, 4½ min, 12 min) |
 | Read a text, joined a live session, opened a plan | Unique people who opened the reader, entered a live group session, or opened a plan |
+| Opened a notification | Unique people who opened the app from a push notification (`push_notification_opened`). Phone reminders the app schedules itself are not counted |
+| Followed a space, prayed for a request, asked for prayers | Unique people who followed a space, tapped pray on a prayer request, or posted a prayer request (weekly and monthly) |
 | Phones | Each person counted once, under the platform they used most |
 | Main reading language | Each reader counted once, under the language they read in most |
-| New users: their first day | The period's new users, and what each did from the install to 24 hours after it: signed up (a login followed by the welcome setup) or continued as a guest, with the rest shown as "left"; signed up and finished the welcome setup (in the chart only); read, joined a live session, opened a plan day, or started the mala or timer. Steps are checked one by one, not in a fixed order, and none counts after the 24 hours |
+| New users: their first day | The period's new users, and what each did from the install to 24 hours after it: signed up (a login followed by the welcome setup) or continued as a guest, with the rest shown as "left"; signed up and finished the welcome setup (in the chart only); read, joined a live session, opened a plan day, or started the mala or timer. Steps are checked one by one, not in a fixed order, and none counts after the 24 hours. "Of those" splits the sign-ups by the method of the person's first login (Google, Apple, phone, email), next to the guests |
 | Crash-free | Of the app installations that opened the app (Firebase sessions), the share that had no crash closing the app. Firebase exports this once a day at no fixed time, so the daily report shows the day before yesterday, and a week or month stops there too |
 | Notifications reached | Firebase's share of notifications delivered to Android phones that share usage data with Google, weighted across all messages. It runs up to 5 days behind and has no iPhone figures. Weekly and monthly reports show the latest days Firebase has |
 
