@@ -187,6 +187,15 @@ def tracking_start_label() -> str:  # "25 Sep"
     return f"{start.day} {start:%b}"
 
 
+def live_event_note(s: dict) -> str:
+    """" (158 in The 41st Kagyu Monlam)": the live event most people joined, when its title is known."""
+    top = s.get("top_live")
+    if not top:
+        return ""
+    count = "all" if top["people"] >= s["live_people"][-1] else n(top["people"])
+    return f" ({count} in {title(top['title'])})"
+
+
 def daily_payload(s: dict, dashboard_url: str = config.DASHBOARD_URL, extras: dict | None = None) -> dict:
     i = len(s["people"]) - 1
     day, prev_day = d(s["dates"][i]), d(s["dates"][i - 1])
@@ -216,7 +225,7 @@ def daily_payload(s: dict, dashboard_url: str = config.DASHBOARD_URL, extras: di
         ]),
         "\n".join(
             # Live sessions only run on event days; a 0 every other day would be noise.
-            ([line("📺", "joined a live session", "live_people")] if s["live_people"][i] else [])
+            ([line("📺", "joined a live session", "live_people") + live_event_note(s)] if s["live_people"][i] else [])
             + [line("🔔", "opened a notification", "push_open_people")]
         ),
     ]

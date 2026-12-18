@@ -10,7 +10,7 @@ Posts WeBuddhist app analytics from PostHog to the team's Discord channel, writt
 
 GitHub runs cron in UTC and sometimes starts scheduled runs a few minutes late. Days are UTC days, the PostHog project's timezone, so a day runs from 5:30 AM to 5:30 AM IST and matches the PostHog dashboard.
 
-The daily report is seven numbers and no comparisons: the six headline numbers and notification opens, plus a live-session line on days when anyone joined one. Its colour bar is the one hint of a trend: green when the day's users are 5% or more above the average of the 7 days before, red when 5% or more below, blue otherwise.
+The daily report is seven numbers and no comparisons: the six headline numbers and notification opens, plus a live-session line on days when anyone joined one, naming the live event most of them joined (its English title when anyone saw it in English). Its colour bar is the one hint of a trend: green when the day's users are 5% or more above the average of the 7 days before, red when 5% or more below, blue otherwise.
 
 The weekly and monthly reports are kept short: the same headline numbers as the daily report, then three sections of a few lines each, **People**, **What people did** and **New users: their first day**. Every line is that period's own number, with no "vs last week" on it; the charts show the period before. A number from the headline isn't repeated in a section, and the sections use the headline's words ("new users").
 

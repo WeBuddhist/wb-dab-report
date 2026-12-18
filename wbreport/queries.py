@@ -155,6 +155,40 @@ LIMIT 500
 """
 
 
+def q_top_live(day: dt.date) -> str:
+    """The live event most people joined on `day`, with its title (read from the event's other events in
+    the 30 days before, since joining a live session doesn't carry the title), in English when anyone
+    using the app in English saw it."""
+    return f"""
+SELECT live.event_id AS event_id, live.people AS people, titles.title AS title
+FROM (
+  SELECT toString(properties.event_id) AS event_id, toInt(count(DISTINCT {_UID})) AS people
+  FROM events{_install_map(day, day + DAY)}
+  WHERE timestamp >= {_ts(day)}
+    AND {_REAL}
+    AND timestamp < {_ts(day + DAY)}
+    AND event = 'group_event_live_entered'
+    AND properties.event_id IS NOT NULL
+  GROUP BY event_id
+  ORDER BY people DESC
+  LIMIT 1
+) AS live
+LEFT JOIN (
+  -- Each event carries the title in the viewer's language: prefer one seen in English, then the latest.
+  SELECT toString(properties.event_id) AS title_event_id,
+         argMax(properties.event_title,
+                tuple(startsWith(coalesce(toString(properties.ui_language), ''), 'en'), timestamp)) AS title
+  FROM events
+  WHERE timestamp >= {_ts(day - DAY * 30)}
+    AND {_REAL}
+    AND timestamp < {_ts(day + DAY)}
+    AND event IN ('group_event_viewed', 'group_event_attended', 'group_event_live_opened')
+    AND properties.event_title IS NOT NULL
+  GROUP BY title_event_id
+) AS titles ON live.event_id = titles.title_event_id
+"""
+
+
 def q_daily_new(start: dt.date, end: dt.date) -> str:
     """New users per day: people who installed the app for the first time that day and opened it,
     leaving out those who signed in to an account they already had (see _HAD_ACCOUNT).
@@ -498,6 +532,12 @@ def daily_series(run: Run, day: dt.date, days: int = 15) -> dict:
     series["typical_secs"] = _by_day(times, "median_secs", dates)
     for key in ("timed_people", "quick_people", "long_people"):
         series[key] = _by_day(times, key, dates)
+    # Only on days with a live session: which event drew the most people.
+    series["top_live"] = None
+    if series["live_people"][-1]:
+        top = run(q_top_live(day))
+        if top and top[0].get("title"):
+            series["top_live"] = {"title": str(top[0]["title"]), "people": _num(top[0]["people"])}
     return series
 
 
